@@ -9,6 +9,7 @@ import javax.sql.rowset.CachedRowSet;
 import javax.sql.rowset.RowSetFactory;
 import javax.sql.rowset.RowSetProvider;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -57,6 +58,45 @@ public class DatabaseManager {
 
         executeStatement(SQLQuery.CREATE_TABLE_PUNISHMENT);
         executeStatement(SQLQuery.CREATE_TABLE_PUNISHMENT_HISTORY);
+        ensureRemainingColumn("Punishments");
+        ensureRemainingColumn("PunishmentHistory");
+
+        long now = TimeManager.getTime();
+        executeStatement(SQLQuery.MIGRATE_PLAY_TIME_PUNISHMENTS, now, now);
+        executeStatement(SQLQuery.MIGRATE_PLAY_TIME_HISTORY);
+    }
+
+    /**
+     * Add the online-time balance column to databases created by older
+     * AdvancedBan versions.
+     */
+    private void ensureRemainingColumn(String tableName) {
+        try (Connection connection = dataSource.getConnection()) {
+            DatabaseMetaData metaData = connection.getMetaData();
+            boolean columnExists = false;
+
+            try (ResultSet columns = metaData.getColumns(connection.getCatalog(), null, null, null)) {
+                while (columns.next()) {
+                    if (tableName.equalsIgnoreCase(columns.getString("TABLE_NAME"))
+                            && "remaining".equalsIgnoreCase(columns.getString("COLUMN_NAME"))) {
+                        columnExists = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!columnExists) {
+                String escapedTableName = useMySQL ? "`" + tableName + "`" : tableName;
+                String escapedColumnName = useMySQL ? "`remaining`" : "remaining";
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "ALTER TABLE " + escapedTableName + " ADD COLUMN " + escapedColumnName + " BIGINT DEFAULT NULL")) {
+                    statement.execute();
+                }
+            }
+        } catch (SQLException ex) {
+            Universal.get().log("Failed to migrate the " + tableName + " table for online-time punishments.");
+            Universal.get().debugSqlException(ex);
+        }
     }
 
     /**

@@ -57,6 +57,21 @@ public class PunishmentTest {
     }
 
     @Test
+    public void shouldPersistTemporaryMutePlayTimeWhileOffline() {
+        long start = TimeManager.getTime();
+        long duration = 30 * 60 * 1000L;
+        Punishment punishment = new Punishment("offline", "offline", "Play-time persistence", "JUnit5",
+                PunishmentType.TEMP_MUTE, start, start + duration, null, -1);
+
+        punishment.create();
+
+        Punishment storedPunishment = PunishmentManager.get().getPunishment(punishment.getId());
+        assertNotNull(storedPunishment, "Temporary mute should exist");
+        assertEquals(duration, storedPunishment.getRemainingTime(),
+                "Offline time must not be deducted from a temporary mute");
+    }
+
+    @Test
     public void shouldWorkWithCachedAndNotCachedPunishments(){
         Punishment punishment = new Punishment("cache", "cache", "Cache test", "JUnit5", PunishmentType.BAN, TimeManager.getTime(), -1, null, -1);
         punishment.create();

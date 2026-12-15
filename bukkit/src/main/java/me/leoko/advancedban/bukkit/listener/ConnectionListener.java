@@ -34,6 +34,7 @@ public class ConnectionListener implements Listener {
 
     @EventHandler
     public void onJoin(final PlayerJoinEvent event) {
+        PunishmentManager.get().playerConnected(event.getPlayer().getName());
         Universal.get().getMethods().scheduleAsync(() -> {
             if (event.getPlayer().getName().equalsIgnoreCase("Leoko")) {
                 Bukkit.getScheduler().runTaskLaterAsynchronously(BukkitMain.get(), () -> {

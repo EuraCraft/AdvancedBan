@@ -16,10 +16,12 @@ import java.util.*;
  */
 public class PunishmentManager {
 
+    private static final long PLAY_TIME_CHECKPOINT_INTERVAL = 30_000L;
     private static PunishmentManager instance = null;
     private final Set<Punishment> punishments = Collections.synchronizedSet(new HashSet<>());
     private final Set<Punishment> history = Collections.synchronizedSet(new HashSet<>());
     private final Set<String> cached = Collections.synchronizedSet(new HashSet<>());
+    private long lastPlayTimeCheckpoint;
     
     private Universal universal() {
     	return Universal.get();
@@ -35,10 +37,15 @@ public class PunishmentManager {
     }
 
     /**
-     * Initially clears out all expired punishments.
+     * Initially clears expired wall-clock punishments and starts the online
+     * play-time tracker.
      */
     public void setup() {
         DatabaseManager.get().executeStatement(SQLQuery.DELETE_OLD_PUNISHMENTS, TimeManager.getTime());
+        lastPlayTimeCheckpoint = TimeManager.getTime();
+        if (!Universal.get().getMethods().isUnitTesting()) {
+            Universal.get().getMethods().scheduleAsyncRep(this::tickPlayTimePunishments, 20, 20);
+        }
         // Seems useless as the Interim Data which get's loaded just is ignored
 //        for (Object player : mi.getOnlinePlayers()) {
 //            String name = mi.getName(player).toLowerCase();
@@ -65,7 +72,12 @@ public class PunishmentManager {
                 return null;
 
             while (resultsPunishments.next()) {
-                punishments.add(getPunishmentFromResultSet(resultsPunishments));
+                Punishment punishment = getPunishmentFromResultSet(resultsPunishments);
+                if (punishment.isExpired()) {
+                    punishment.delete(null, false, false);
+                } else {
+                    punishments.add(punishment);
+                }
             }
             while (resultsHistory.next()) {
                 history.add(getPunishmentFromResultSet(resultsHistory));
@@ -93,21 +105,50 @@ public class PunishmentManager {
         cached.remove(uuid);
         cached.remove(ip);
 
-        Iterator<Punishment> iterator = punishments.iterator();
-        while (iterator.hasNext()) {
-            Punishment punishment = iterator.next();
-            if (punishment.getUuid().equals(uuid) || punishment.getUuid().equals(ip)) {
-                iterator.remove();
+        synchronized (punishments) {
+            Iterator<Punishment> iterator = punishments.iterator();
+            while (iterator.hasNext()) {
+                Punishment punishment = iterator.next();
+                if (matchesTarget(punishment, uuid, ip)) {
+                    punishment.pauseActiveSession();
+                    iterator.remove();
+                }
             }
         }
 
-        iterator = history.iterator();
-        while (iterator.hasNext()) {
-            Punishment punishment = iterator.next();
-            if (punishment.getUuid().equals(uuid) || punishment.getUuid().equals(ip)) {
-                iterator.remove();
+        synchronized (history) {
+            Iterator<Punishment> iterator = history.iterator();
+            while (iterator.hasNext()) {
+                Punishment punishment = iterator.next();
+                if (matchesTarget(punishment, uuid, ip)) {
+                    iterator.remove();
+                }
             }
         }
+    }
+
+    /**
+     * Mark the loaded punishments for a player as consuming online play time.
+     *
+     * @param name the connected player's name
+     */
+    public void playerConnected(String name) {
+        String lowerName = name.toLowerCase();
+        String uuid = UUIDManager.get().getUUID(lowerName);
+        String ip = Universal.get().getIps().get(lowerName);
+
+        synchronized (punishments) {
+            for (Punishment punishment : punishments) {
+                if (matchesTarget(punishment, uuid, ip)) {
+                    punishment.startActiveSession();
+                }
+            }
+        }
+    }
+
+    private boolean matchesTarget(Punishment punishment, String uuid, String ip) {
+        return (uuid != null && punishment.getUuid().equals(uuid))
+                || (ip != null && punishment.getUuid().equals(ip));
     }
 
     /**
@@ -123,14 +164,17 @@ public class PunishmentManager {
         List<Punishment> ptList = new ArrayList<>();
 
         if (isCached(target)) {
-            for (Iterator<Punishment> iterator = (current ? punishments : history).iterator(); iterator.hasNext(); ) {
-                Punishment pt = iterator.next();
-                if ((put == null || put == pt.getType().getBasic()) && pt.getUuid().equals(target)) {
-                    if (!current || !pt.isExpired()) {
-                        ptList.add(pt);
-                    } else {
-                        pt.delete(null, false, false);
-                        iterator.remove();
+            Set<Punishment> source = current ? punishments : history;
+            synchronized (source) {
+                for (Iterator<Punishment> iterator = source.iterator(); iterator.hasNext(); ) {
+                    Punishment pt = iterator.next();
+                    if ((put == null || put == pt.getType().getBasic()) && pt.getUuid().equals(target)) {
+                        if (!current || !pt.isExpired()) {
+                            ptList.add(pt);
+                        } else {
+                            pt.delete(null, false, false);
+                            iterator.remove();
+                        }
                     }
                 }
             }
@@ -138,8 +182,12 @@ public class PunishmentManager {
             try (ResultSet rs = DatabaseManager.get().executeResultStatement(current ? SQLQuery.SELECT_USER_PUNISHMENTS : SQLQuery.SELECT_USER_PUNISHMENTS_HISTORY, target)) {
                 while (rs.next()) {
                     Punishment punishment = getPunishmentFromResultSet(rs);
-                    if ((put == null || put == punishment.getType().getBasic()) && (!current || !punishment.isExpired())) {
-                        ptList.add(punishment);
+                    if (put == null || put == punishment.getType().getBasic()) {
+                        if (!current || !punishment.isExpired()) {
+                            ptList.add(punishment);
+                        } else {
+                            punishment.delete(null, false, false);
+                        }
                     }
                 }
             } catch (SQLException ex) {
@@ -185,8 +233,11 @@ public class PunishmentManager {
      * @return the punishment
      */
     public Punishment getPunishment(int id) {
-        final Optional<Punishment> cachedPunishment = getLoadedPunishments(false).stream()
-                .filter(punishment -> punishment.getId() == id).findAny();
+        final Optional<Punishment> cachedPunishment;
+        synchronized (punishments) {
+            cachedPunishment = punishments.stream()
+                    .filter(punishment -> punishment.getId() == id).findAny();
+        }
 
         if (cachedPunishment.isPresent())
             return cachedPunishment.get();
@@ -197,6 +248,7 @@ public class PunishmentManager {
                 final Punishment punishment = getPunishmentFromResultSet(rs);
                 if (!punishment.isExpired())
                     return punishment;
+                punishment.delete(null, false, false);
             }
         } catch (SQLException ex) {
         	Universal universal = universal();
@@ -330,7 +382,11 @@ public class PunishmentManager {
      */
     public int getCalculationLevel(String uuid, String layout) {
         if (isCached(uuid)) {
-            return (int) history.stream().filter(pt -> pt.getUuid().equals(uuid) && layout.equalsIgnoreCase(pt.getCalculation())).count();
+            synchronized (history) {
+                return (int) history.stream()
+                        .filter(pt -> pt.getUuid().equals(uuid) && layout.equalsIgnoreCase(pt.getCalculation()))
+                        .count();
+            }
         }
 
         int i = 0;
@@ -376,9 +432,11 @@ public class PunishmentManager {
     public Set<Punishment> getLoadedPunishments(boolean checkExpired) {
         if (checkExpired) {
             List<Punishment> toDelete = new ArrayList<>();
-            for (Punishment pu : punishments) {
-                if (pu.isExpired()) {
-                    toDelete.add(pu);
+            synchronized (punishments) {
+                for (Punishment pu : punishments) {
+                    if (pu.isExpired()) {
+                        toDelete.add(pu);
+                    }
                 }
             }
             for (Punishment pu : toDelete) {
@@ -396,6 +454,12 @@ public class PunishmentManager {
      * @throws SQLException the sql exception
      */
     public Punishment getPunishmentFromResultSet(ResultSet rs) throws SQLException {
+        Long remaining = null;
+        long storedRemaining = rs.getLong("remaining");
+        if (!rs.wasNull()) {
+            remaining = storedRemaining;
+        }
+
         return new Punishment(
                 rs.getString("name"),
                 rs.getString("uuid"), rs.getString("reason"),
@@ -404,7 +468,8 @@ public class PunishmentManager {
                 rs.getLong("start"),
                 rs.getLong("end"),
                 rs.getString("calculation"),
-                rs.getInt("id"));
+                rs.getInt("id"),
+                remaining);
     }
 
     /**
@@ -414,6 +479,47 @@ public class PunishmentManager {
      */
     public Set<Punishment> getLoadedHistory() {
         return history;
+    }
+
+    /**
+     * Expire online-time punishments and periodically save their progress.
+     */
+    public synchronized void tickPlayTimePunishments() {
+        long now = TimeManager.getTime();
+        boolean checkpoint = now - lastPlayTimeCheckpoint >= PLAY_TIME_CHECKPOINT_INTERVAL;
+        List<Punishment> snapshot;
+
+        synchronized (punishments) {
+            snapshot = new ArrayList<>(punishments);
+        }
+
+        for (Punishment punishment : snapshot) {
+            if (!punishment.getType().usesPlayTime() || !punishment.hasActiveSession()) {
+                continue;
+            }
+            if (punishment.isExpired()) {
+                punishment.delete();
+            } else if (checkpoint) {
+                punishment.checkpointActiveSession();
+            }
+        }
+
+        if (checkpoint) {
+            lastPlayTimeCheckpoint = now;
+        }
+    }
+
+    /**
+     * Persist every running online-time punishment before the database closes.
+     */
+    public void shutdown() {
+        List<Punishment> snapshot;
+        synchronized (punishments) {
+            snapshot = new ArrayList<>(punishments);
+        }
+        for (Punishment punishment : snapshot) {
+            punishment.pauseActiveSession();
+        }
     }
 
 

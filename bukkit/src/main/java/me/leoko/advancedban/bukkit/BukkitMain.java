@@ -5,6 +5,7 @@ import me.leoko.advancedban.bukkit.listener.ChatListener;
 import me.leoko.advancedban.bukkit.listener.CommandListener;
 import me.leoko.advancedban.bukkit.listener.ConnectionListener;
 import me.leoko.advancedban.bukkit.listener.InternalListener;
+import me.leoko.advancedban.manager.PunishmentManager;
 import org.bukkit.Bukkit;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -32,6 +33,8 @@ public class BukkitMain extends JavaPlugin {
             connListener.onConnect(apple);
             if (apple.getLoginResult() == AsyncPlayerPreLoginEvent.Result.KICK_BANNED) {
                 player.kickPlayer(apple.getKickMessage());
+            } else {
+                PunishmentManager.get().playerConnected(player.getName());
             }
         });
 

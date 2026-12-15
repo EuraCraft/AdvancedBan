@@ -16,6 +16,7 @@ public enum SQLQuery {
             "`punishmentType` VARCHAR(16) NULL DEFAULT NULL," +
             "`start` LONG DEFAULT NULL," +
             "`end` LONG DEFAULT NULL," +
+            "`remaining` BIGINT NULL DEFAULT NULL," +
             "`calculation` VARCHAR(50) NULL DEFAULT NULL," +
             "PRIMARY KEY (`id`))",
 
@@ -28,6 +29,7 @@ public enum SQLQuery {
             "punishmentType VARCHAR(16)," +
             "start BIGINT," +
             "end BIGINT," +
+            "remaining BIGINT," +
             "calculation VARCHAR(50))"
     ),
     CREATE_TABLE_PUNISHMENT_HISTORY(
@@ -40,6 +42,7 @@ public enum SQLQuery {
             "`punishmentType` VARCHAR(16) NULL DEFAULT NULL," +
             "`start` LONG DEFAULT NULL," +
             "`end` LONG DEFAULT NULL," +
+            "`remaining` BIGINT NULL DEFAULT NULL," +
             "`calculation` VARCHAR(50) NULL DEFAULT NULL," +
             "PRIMARY KEY (`id`))",
 
@@ -52,25 +55,26 @@ public enum SQLQuery {
             "punishmentType VARCHAR(16)," +
             "start BIGINT," +
             "end BIGINT," +
+            "remaining BIGINT," +
             "calculation VARCHAR(50))"
     ),
     INSERT_PUNISHMENT(
             "INSERT INTO `Punishments` " +
-            "(`name`, `uuid`, `reason`, `operator`, `punishmentType`, `start`, `end`, `calculation`) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "(`name`, `uuid`, `reason`, `operator`, `punishmentType`, `start`, `end`, `remaining`, `calculation`) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
 
             "INSERT INTO Punishments " +
-            "(name, uuid, reason, operator, punishmentType, start, end, calculation) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            "(name, uuid, reason, operator, punishmentType, start, end, remaining, calculation) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ),
     INSERT_PUNISHMENT_HISTORY(
             "INSERT INTO `PunishmentHistory` " +
-            "(`name`, `uuid`, `reason`, `operator`, `punishmentType`, `start`, `end`, `calculation`) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "(`name`, `uuid`, `reason`, `operator`, `punishmentType`, `start`, `end`, `remaining`, `calculation`) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
 
             "INSERT INTO PunishmentHistory " +
-            "(name, uuid, reason, operator, punishmentType, start, end, calculation) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            "(name, uuid, reason, operator, punishmentType, start, end, remaining, calculation) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ),
     SELECT_EXACT_PUNISHMENT(
             "SELECT * FROM `Punishments` WHERE `uuid` = ? AND `start` = ? AND `punishmentType` = ?",
@@ -81,8 +85,10 @@ public enum SQLQuery {
             "DELETE FROM Punishments WHERE id = ?"
     ),
     DELETE_OLD_PUNISHMENTS(
-            "DELETE FROM `Punishments` WHERE `end` <= ? AND `end` != -1",
-            "DELETE FROM Punishments WHERE end <= ? AND end != -1"
+            "DELETE FROM `Punishments` WHERE `end` <= ? AND `end` != -1 " +
+            "AND `punishmentType` IN ('TEMP_BAN', 'TEMP_IP_BAN')",
+            "DELETE FROM Punishments WHERE end <= ? AND end != -1 " +
+            "AND punishmentType IN ('TEMP_BAN', 'TEMP_IP_BAN')"
     ),
     SELECT_USER_PUNISHMENTS(
             "SELECT * FROM `Punishments` WHERE `uuid` = ?",
@@ -107,6 +113,22 @@ public enum SQLQuery {
     UPDATE_PUNISHMENT_REASON(
             "UPDATE `Punishments` SET `reason` = ? WHERE `id` = ?",
             "UPDATE Punishments SET reason = ? WHERE id = ?"
+    ),
+    UPDATE_PUNISHMENT_REMAINING(
+            "UPDATE `Punishments` SET `remaining` = ? WHERE `id` = ?",
+            "UPDATE Punishments SET remaining = ? WHERE id = ?"
+    ),
+    MIGRATE_PLAY_TIME_PUNISHMENTS(
+            "UPDATE `Punishments` SET `remaining` = CASE WHEN `end` > ? THEN `end` - ? ELSE 0 END " +
+            "WHERE `remaining` IS NULL AND `punishmentType` IN ('TEMP_MUTE', 'TEMP_WARNING')",
+            "UPDATE Punishments SET remaining = CASE WHEN end > ? THEN end - ? ELSE 0 END " +
+            "WHERE remaining IS NULL AND punishmentType IN ('TEMP_MUTE', 'TEMP_WARNING')"
+    ),
+    MIGRATE_PLAY_TIME_HISTORY(
+            "UPDATE `PunishmentHistory` SET `remaining` = CASE WHEN `end` > `start` THEN `end` - `start` ELSE 0 END " +
+            "WHERE `remaining` IS NULL AND `punishmentType` IN ('TEMP_MUTE', 'TEMP_WARNING')",
+            "UPDATE PunishmentHistory SET remaining = CASE WHEN end > start THEN end - start ELSE 0 END " +
+            "WHERE remaining IS NULL AND punishmentType IN ('TEMP_MUTE', 'TEMP_WARNING')"
     ),
     SELECT_PUNISHMENT_BY_ID(
             "SELECT * FROM `Punishments` WHERE `id` = ?",

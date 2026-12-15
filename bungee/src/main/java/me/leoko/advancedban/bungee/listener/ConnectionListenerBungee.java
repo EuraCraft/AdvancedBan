@@ -57,6 +57,7 @@ public class ConnectionListenerBungee implements Listener {
     @SuppressWarnings("deprecation")
 	@EventHandler
     public void onLogin(final PostLoginEvent event) {
+        PunishmentManager.get().playerConnected(event.getPlayer().getName());
         Universal.get().getMethods().scheduleAsync(() -> {
             if (event.getPlayer().getName().equalsIgnoreCase("Leoko")) {
                 if (Universal.get().broadcastLeoko()) {

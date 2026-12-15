@@ -116,6 +116,7 @@ public class Universal {
      * Shutdown.
      */
     public void shutdown() {
+        PunishmentManager.get().shutdown();
         DatabaseManager.get().shutdown();
 
         if (mi.getBoolean(mi.getConfig(), "DetailedDisableMessage", true)) {

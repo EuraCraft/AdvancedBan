@@ -19,15 +19,21 @@ import java.util.List;
  */
 public class Punishment {
 
-    private static final MethodInterface mi = Universal.get().getMethods();
     private final String name, uuid, operator, calculation;
     private final long start, end;
     private final PunishmentType type;
 
     private String reason;
     private int id;
+    private long remaining;
+    private long activeSince = -1;
 
     public Punishment(String name, String uuid, String reason, String operator, PunishmentType type, long start, long end, String calculation, int id) {
+        this(name, uuid, reason, operator, type, start, end, calculation, id, null);
+    }
+
+    public Punishment(String name, String uuid, String reason, String operator, PunishmentType type, long start, long end,
+                      String calculation, int id, Long remaining) {
         this.name = name;
         this.uuid = uuid;
         this.reason = reason;
@@ -37,6 +43,9 @@ public class Punishment {
         this.end = end;
         this.calculation = calculation;
         this.id = id;
+        this.remaining = type.usesPlayTime()
+                ? Math.max(0, remaining == null ? end - start : remaining)
+                : -1;
     }
 
     public static void create(String name, String target, String reason, String operator, PunishmentType type, Long end,
@@ -47,6 +56,7 @@ public class Punishment {
     }
 
     public String getReason() {
+        MethodInterface mi = methods();
         return (reason == null ? mi.getString(mi.getConfig(), "DefaultReason", "none") : reason).replaceAll("'", "");
     }
 
@@ -55,6 +65,7 @@ public class Punishment {
     }
 
     public String getDate(long date) {
+        MethodInterface mi = methods();
         SimpleDateFormat format = new SimpleDateFormat(mi.getString(mi.getConfig(), "DateFormat", "dd.MM.yyyy-HH:mm"));
         return format.format(new Date(date));
     }
@@ -64,6 +75,7 @@ public class Punishment {
     }
 
     public void create(boolean silent) {
+        MethodInterface mi = methods();
         if (id != -1) {
             Universal.get().log("!! Failed! AB tried to overwrite the punishment:");
             Universal.get().log("!! Failed at: " + toString());
@@ -78,11 +90,13 @@ public class Punishment {
 
         final int cWarnings = getType().getBasic() == PunishmentType.WARNING ? (PunishmentManager.get().getCurrentWarns(getUuid()) + 1) : 0;
 
-        DatabaseManager.get().executeStatement(SQLQuery.INSERT_PUNISHMENT_HISTORY, getName(), getUuid(), getReason(), getOperator(), getType().name(), getStart(), getEnd(), getCalculation());
+        DatabaseManager.get().executeStatement(SQLQuery.INSERT_PUNISHMENT_HISTORY, getName(), getUuid(), getReason(),
+                getOperator(), getType().name(), getStart(), getEnd(), getRemainingForStorage(), getCalculation());
 
         if (getType() != PunishmentType.KICK) {
             try {
-                DatabaseManager.get().executeStatement(SQLQuery.INSERT_PUNISHMENT, getName(), getUuid(), getReason(), getOperator(), getType().name(), getStart(), getEnd(), getCalculation());
+                DatabaseManager.get().executeStatement(SQLQuery.INSERT_PUNISHMENT, getName(), getUuid(), getReason(),
+                        getOperator(), getType().name(), getStart(), getEnd(), getRemainingForStorage(), getCalculation());
                 try (ResultSet rs = DatabaseManager.get().executeResultStatement(SQLQuery.SELECT_EXACT_PUNISHMENT, getUuid(), getStart(), getType().name())) {
                     if (rs.next()) {
                         id = rs.getInt("id");
@@ -111,6 +125,7 @@ public class Punishment {
                         mi.sendMessage(p, str);
                     }
                 PunishmentManager.get().getLoadedPunishments(false).add(this);
+                startActiveSession();
             }
         }
 
@@ -144,6 +159,7 @@ public class Punishment {
     }
 
     private void announce(int cWarnings) {
+        MethodInterface mi = methods();
         List<String> notification = MessageManager.getLayout(mi.getMessages(),
                 getType().getName() + ".Notification",
                 "OPERATOR", getOperator(),
@@ -164,6 +180,7 @@ public class Punishment {
     }
 
     public void delete(String who, boolean massClear, boolean removeCache) {
+        MethodInterface mi = methods();
         if (getType() == PunishmentType.KICK) {
             Universal.get().log("!! Failed deleting! You are not able to delete Kicks!");
             return;
@@ -175,6 +192,9 @@ public class Punishment {
             return;
         }
 
+        synchronized (this) {
+            activeSince = -1;
+        }
         DatabaseManager.get().executeStatement(SQLQuery.DELETE_PUNISHMENT, getId());
 
         if (removeCache) {
@@ -194,6 +214,7 @@ public class Punishment {
     }
 
     public List<String> getLayout() {
+        MethodInterface mi = methods();
         boolean isLayout = getReason().startsWith("@") || getReason().startsWith("~");
 
         return MessageManager.getLayout(
@@ -212,7 +233,10 @@ public class Punishment {
     public String getDuration(boolean fromStart) {
         String duration = "permanent";
         if (getType().isTemp()) {
-            long diff = ceilDiv(getEnd() - (fromStart ? start : TimeManager.getTime()), 1000L);
+            long diffInMillis = getType().usesPlayTime() && !fromStart
+                    ? getRemainingTime()
+                    : getEnd() - (fromStart ? start : TimeManager.getTime());
+            long diff = Math.max(0, ceilDiv(diffInMillis, 1000L));
             if (diff > 60 * 60 * 24) {
                 duration = MessageManager.getMessage("General.TimeLayoutD", getDurationParameter("D", diff / 60 / 60 / 24 + "", "H", diff / 60 / 60 % 24 + "", "M", diff / 60 % 60 + "", "S", diff % 60 + ""));
             } else if (diff > 60 * 60) {
@@ -255,7 +279,94 @@ public class Punishment {
     }
 
     public boolean isExpired() {
-        return getType().isTemp() && getEnd() <= TimeManager.getTime();
+        return isExpired(TimeManager.getTime());
+    }
+
+    boolean isExpired(long now) {
+        return getType().isTemp() && (getType().usesPlayTime()
+                ? getRemainingTime(now) <= 0
+                : getEnd() <= now);
+    }
+
+    /**
+     * Start consuming this punishment's online-time balance.
+     */
+    public synchronized void startActiveSession() {
+        startActiveSession(TimeManager.getTime());
+    }
+
+    synchronized void startActiveSession(long now) {
+        if (getType().usesPlayTime() && activeSince == -1 && remaining > 0) {
+            activeSince = now;
+        }
+    }
+
+    /**
+     * Stop consuming online time and persist the remaining balance.
+     */
+    public synchronized void pauseActiveSession() {
+        pauseActiveSession(TimeManager.getTime());
+    }
+
+    synchronized void pauseActiveSession(long now) {
+        if (activeSince == -1) {
+            return;
+        }
+
+        remaining = getRemainingTime(now);
+        activeSince = -1;
+        persistRemaining();
+    }
+
+    /**
+     * Persist progress during long sessions so an unexpected server stop only
+     * loses at most one checkpoint interval.
+     */
+    public synchronized void checkpointActiveSession() {
+        if (activeSince == -1) {
+            return;
+        }
+
+        long now = TimeManager.getTime();
+        remaining = getRemainingTime(now);
+        activeSince = now;
+        persistRemaining();
+    }
+
+    /**
+     * Get the remaining online play time in milliseconds.
+     *
+     * @return remaining play time, or {@code -1} for wall-clock punishments
+     */
+    public synchronized long getRemainingTime() {
+        return getRemainingTime(TimeManager.getTime());
+    }
+
+    synchronized long getRemainingTime(long now) {
+        if (!getType().usesPlayTime()) {
+            return -1;
+        }
+
+        long elapsed = activeSince == -1 ? 0 : Math.max(0, now - activeSince);
+        return Math.max(0, remaining - elapsed);
+    }
+
+    public synchronized boolean hasActiveSession() {
+        return activeSince != -1;
+    }
+
+    private Long getRemainingForStorage() {
+        return getType().usesPlayTime() ? remaining : null;
+    }
+
+    private void persistRemaining() {
+        if (id != -1 && getType().usesPlayTime()) {
+            DatabaseManager.get().executeStatement(SQLQuery.UPDATE_PUNISHMENT_REMAINING, remaining, id);
+        }
+    }
+
+    private static MethodInterface methods() {
+        return Universal.get().getMethods();
     }
 
     public String getName() {

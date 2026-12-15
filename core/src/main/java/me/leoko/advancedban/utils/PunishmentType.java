@@ -69,6 +69,17 @@ public enum PunishmentType {
         return temp;
     }
 
+    /**
+     * Whether temporary punishments of this type should only elapse while the
+     * punished player is online. Bans keep using wall-clock time because the
+     * player cannot join while they are active.
+     *
+     * @return whether this punishment uses online play time
+     */
+    public boolean usesPlayTime() {
+        return temp && getBasic() != BAN;
+    }
+
     public String getConfSection(String path) {
         return name+"."+path;
     }
