@@ -192,10 +192,13 @@ public class Punishment {
             return;
         }
 
+        if (!DatabaseManager.get().closePunishment(getId(), getUuid(), getStart(), getType().name(), who != null)) {
+            Universal.get().log("Failed closing punishment " + getId());
+            return;
+        }
         synchronized (this) {
             activeSince = -1;
         }
-        DatabaseManager.get().executeStatement(SQLQuery.DELETE_PUNISHMENT, getId());
 
         if (removeCache) {
             PunishmentManager.get().getLoadedPunishments(false).remove(this);
