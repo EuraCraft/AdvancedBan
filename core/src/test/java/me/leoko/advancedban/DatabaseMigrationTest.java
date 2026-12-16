@@ -89,6 +89,18 @@ class DatabaseMigrationTest {
         }
     }
 
+    @Test
+    void startupRetainsExpiredBanReason() throws Exception {
+        DatabaseManager db = DatabaseManager.get();
+        Object[] row = {"Test", "startup", "reason", "JUnit", "TEMP_BAN", 123L, 456L, null, null};
+        db.executeStatement(SQLQuery.INSERT_PUNISHMENT_HISTORY, row);
+        db.executeStatement(SQLQuery.INSERT_PUNISHMENT, row);
+        PunishmentManager.get().setup();
+        ResultSet history = db.executeResultStatement(SQLQuery.SELECT_USER_PUNISHMENTS_HISTORY, "startup");
+        assertTrue(history.next());
+        assertTrue(history.getInt("resolution") == 2);
+    }
+
     @AfterAll
     static void shutdownDatabase() {
         Universal.get().shutdown();
