@@ -58,8 +58,9 @@ public class DatabaseManager {
 
         executeStatement(SQLQuery.CREATE_TABLE_PUNISHMENT);
         executeStatement(SQLQuery.CREATE_TABLE_PUNISHMENT_HISTORY);
-        ensureRemainingColumn("Punishments");
-        ensureRemainingColumn("PunishmentHistory");
+        ensureLongColumn("Punishments", "remaining");
+        ensureLongColumn("PunishmentHistory", "remaining");
+        ensureLongColumn("PunishmentHistory", "resolution");
 
         long now = TimeManager.getTime();
         executeStatement(SQLQuery.MIGRATE_PLAY_TIME_PUNISHMENTS, now, now);
@@ -67,10 +68,10 @@ public class DatabaseManager {
     }
 
     /**
-     * Add the online-time balance column to databases created by older
+     * Add a nullable numeric column to databases created by older
      * AdvancedBan versions.
      */
-    private void ensureRemainingColumn(String tableName) {
+    private void ensureLongColumn(String tableName, String column) {
         try (Connection connection = dataSource.getConnection()) {
             DatabaseMetaData metaData = connection.getMetaData();
             boolean columnExists = false;
@@ -78,7 +79,7 @@ public class DatabaseManager {
             try (ResultSet columns = metaData.getColumns(connection.getCatalog(), null, null, null)) {
                 while (columns.next()) {
                     if (tableName.equalsIgnoreCase(columns.getString("TABLE_NAME"))
-                            && "remaining".equalsIgnoreCase(columns.getString("COLUMN_NAME"))) {
+                            && column.equalsIgnoreCase(columns.getString("COLUMN_NAME"))) {
                         columnExists = true;
                         break;
                     }
@@ -87,14 +88,14 @@ public class DatabaseManager {
 
             if (!columnExists) {
                 String escapedTableName = useMySQL ? "`" + tableName + "`" : tableName;
-                String escapedColumnName = useMySQL ? "`remaining`" : "remaining";
+                String escapedColumnName = useMySQL ? "`" + column + "`" : column;
                 try (PreparedStatement statement = connection.prepareStatement(
                         "ALTER TABLE " + escapedTableName + " ADD COLUMN " + escapedColumnName + " BIGINT DEFAULT NULL")) {
                     statement.execute();
                 }
             }
         } catch (SQLException ex) {
-            Universal.get().log("Failed to migrate the " + tableName + " table for online-time punishments.");
+            Universal.get().log("Failed to migrate the " + tableName + " table for " + column + ".");
             Universal.get().debugSqlException(ex);
         }
     }
@@ -145,6 +146,38 @@ public class DatabaseManager {
 
     private ResultSet executeStatement(SQLQuery sql, boolean result, Object... parameters) {
         return executeStatement(sql.toString(), result, parameters);
+    }
+
+    /** Only record a resolution for a row actually removed by this server.
+     * Legacy history without a matching row stays unknown. */
+    public synchronized boolean closePunishment(int id, String uuid, long start, String type, boolean revoked) {
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setAutoCommit(false);
+            try (PreparedStatement remove = connection.prepareStatement(
+                    "DELETE FROM Punishments WHERE id = ? AND uuid = ? AND start = ? AND punishmentType = ?");
+                 PreparedStatement resolve = connection.prepareStatement(
+                    "UPDATE PunishmentHistory SET resolution = ? WHERE uuid = ? AND start = ? AND punishmentType = ? AND resolution IS NULL")) {
+                remove.setInt(1, id);
+                remove.setString(2, uuid);
+                remove.setLong(3, start);
+                remove.setString(4, type);
+                if (remove.executeUpdate() == 1) {
+                    resolve.setInt(1, revoked ? 1 : 2);
+                    resolve.setString(2, uuid);
+                    resolve.setLong(3, start);
+                    resolve.setString(4, type);
+                    resolve.executeUpdate();
+                }
+                connection.commit();
+                return true;
+            } catch (SQLException failure) {
+                connection.rollback();
+                throw failure;
+            }
+        } catch (SQLException failure) {
+            Universal.get().debugSqlException(failure);
+            return false;
+        }
     }
 
     private synchronized ResultSet executeStatement(String sql, boolean result, Object... parameters) {

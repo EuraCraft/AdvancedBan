@@ -1,6 +1,9 @@
 package me.leoko.advancedban;
 
 import me.leoko.advancedban.manager.PunishmentManager;
+import me.leoko.advancedban.manager.DatabaseManager;
+import me.leoko.advancedban.utils.SQLQuery;
+import java.sql.ResultSet;
 import me.leoko.advancedban.utils.Punishment;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -65,6 +68,37 @@ class DatabaseMigrationTest {
         assertNotNull(punishment, "Legacy temporary mute should survive the migration");
         assertTrue(punishment.getRemainingTime() > 29 * 60 * 1000L,
                 "Migration should preserve the legacy mute's remaining duration");
+    }
+
+    @Test
+    void preserveClosureReasonAcrossRetries() throws Exception {
+        DatabaseManager db = DatabaseManager.get();
+        for (boolean revoked : new boolean[]{true, false}) {
+            String uuid = revoked ? "manual" : "automatic";
+            Object[] row = {"Test", uuid, "reason", "JUnit", "BAN", 123L, -1L, null, null};
+            db.executeStatement(SQLQuery.INSERT_PUNISHMENT_HISTORY, row);
+            db.executeStatement(SQLQuery.INSERT_PUNISHMENT, row);
+            ResultSet current = db.executeResultStatement(SQLQuery.SELECT_EXACT_PUNISHMENT, uuid, 123L, "BAN");
+            assertTrue(current.next());
+            int id = current.getInt("id");
+            assertTrue(db.closePunishment(id, uuid, 123L, "BAN", revoked));
+            assertTrue(db.closePunishment(id, uuid, 123L, "BAN", !revoked));
+            ResultSet history = db.executeResultStatement(SQLQuery.SELECT_USER_PUNISHMENTS_HISTORY, uuid);
+            assertTrue(history.next());
+            assertTrue(history.getInt("resolution") == (revoked ? 1 : 2));
+        }
+    }
+
+    @Test
+    void startupRetainsExpiredBanReason() throws Exception {
+        DatabaseManager db = DatabaseManager.get();
+        Object[] row = {"Test", "startup", "reason", "JUnit", "TEMP_BAN", 123L, 456L, null, null};
+        db.executeStatement(SQLQuery.INSERT_PUNISHMENT_HISTORY, row);
+        db.executeStatement(SQLQuery.INSERT_PUNISHMENT, row);
+        PunishmentManager.get().setup();
+        ResultSet history = db.executeResultStatement(SQLQuery.SELECT_USER_PUNISHMENTS_HISTORY, "startup");
+        assertTrue(history.next());
+        assertTrue(history.getInt("resolution") == 2);
     }
 
     @AfterAll

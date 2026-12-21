@@ -84,10 +84,10 @@ public enum SQLQuery {
             "DELETE FROM `Punishments` WHERE `id` = ?",
             "DELETE FROM Punishments WHERE id = ?"
     ),
-    DELETE_OLD_PUNISHMENTS(
-            "DELETE FROM `Punishments` WHERE `end` <= ? AND `end` != -1 " +
+    SELECT_EXPIRED_BANS(
+            "SELECT id, uuid, start, punishmentType FROM `Punishments` WHERE `end` <= ? AND `end` != -1 " +
             "AND `punishmentType` IN ('TEMP_BAN', 'TEMP_IP_BAN')",
-            "DELETE FROM Punishments WHERE end <= ? AND end != -1 " +
+            "SELECT id, uuid, start, punishmentType FROM Punishments WHERE end <= ? AND end != -1 " +
             "AND punishmentType IN ('TEMP_BAN', 'TEMP_IP_BAN')"
     ),
     SELECT_USER_PUNISHMENTS(

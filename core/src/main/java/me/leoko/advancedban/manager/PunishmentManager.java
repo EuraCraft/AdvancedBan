@@ -41,7 +41,15 @@ public class PunishmentManager {
      * play-time tracker.
      */
     public void setup() {
-        DatabaseManager.get().executeStatement(SQLQuery.DELETE_OLD_PUNISHMENTS, TimeManager.getTime());
+        DatabaseManager database = DatabaseManager.get();
+        try (ResultSet expired = database.executeResultStatement(SQLQuery.SELECT_EXPIRED_BANS, TimeManager.getTime())) {
+            while (expired != null && expired.next()) {
+                database.closePunishment(expired.getInt("id"), expired.getString("uuid"),
+                        expired.getLong("start"), expired.getString("punishmentType"), false);
+            }
+        } catch (java.sql.SQLException failure) {
+            Universal.get().debugSqlException(failure);
+        }
         lastPlayTimeCheckpoint = TimeManager.getTime();
         if (!Universal.get().getMethods().isUnitTesting()) {
             Universal.get().getMethods().scheduleAsyncRep(this::tickPlayTimePunishments, 20, 20);
